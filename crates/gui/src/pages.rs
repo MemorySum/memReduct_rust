@@ -1045,6 +1045,10 @@ fn setting_row(
         .child(
             div()
                 .flex_1()
+                // A flex item may not shrink below its content by default,
+                // which would push the control out of the card; the hint has
+                // to wrap instead.
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(u(2.0))
@@ -1339,4 +1343,133 @@ fn advanced(view: &AppView, cx: &mut Context<AppView>) -> Div {
     );
 
     column
+}
+
+/// Layout tests for the settings rows.
+///
+/// The harness is built from the application's manifest, which asks for
+/// administrator rights and would keep it from starting, so build the tests
+/// with `MEMREDUCT_TEST_MANIFEST=1` to get a manifest without that request.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, point};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    type Count = Rc<Cell<usize>>;
+
+    /// A row of the update card, with something clickable below it.
+    struct Probe {
+        open: bool,
+        hint: &'static str,
+        toggled: Count,
+        picked: Count,
+        below: Count,
+    }
+
+    impl gpui::Render for Probe {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let theme = crate::theme::Theme::new(true);
+            let toggled = self.toggled.clone();
+            let picked = self.picked.clone();
+            let below = self.below.clone();
+
+            div()
+                .w(px(360.0))
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(setting_row(
+                    &theme,
+                    "更新通道".to_string(),
+                    self.hint.to_string(),
+                    widgets::select(
+                        "probe",
+                        "稳定版",
+                        vec![SharedString::from("稳定版"), SharedString::from("测试版")],
+                        self.open,
+                        &theme,
+                        move |_event, _window, _cx| toggled.set(toggled.get() + 1),
+                        move |_index, _window, _cx| picked.set(picked.get() + 1),
+                    ),
+                ))
+                .child(
+                    div()
+                        .h(px(120.0))
+                        .w_full()
+                        .bg(theme.track)
+                        .on_mouse_down(MouseButton::Left, move |_event, _window, _cx| {
+                            below.set(below.get() + 1)
+                        }),
+                )
+        }
+    }
+
+    fn probe(open: bool, hint: &'static str) -> (Probe, Count, Count, Count) {
+        let toggled: Count = Rc::new(Cell::new(0));
+        let picked: Count = Rc::new(Cell::new(0));
+        let below: Count = Rc::new(Cell::new(0));
+        let view = Probe {
+            open,
+            hint,
+            toggled: toggled.clone(),
+            picked: picked.clone(),
+            below: below.clone(),
+        };
+        (view, toggled, picked, below)
+    }
+
+    #[gpui::test]
+    fn a_long_hint_wraps_instead_of_pushing_the_control_out(cx: &mut TestAppContext) {
+        let (view, toggled, _, _) = probe(
+            false,
+            "测试版提前提供新功能，稳定性可能不及稳定版。由测试版切换到稳定版后，需等到稳定版的版本号高于当前版本才会更新。",
+        );
+        let (_view, cx) = cx.add_window_view(|_window, _cx| view);
+
+        // The control ends at the right edge of the 336px content box. A row
+        // that cannot shrink pushes it out of sight, and nothing here hits it.
+        for y in [16.0, 32.0, 48.0, 64.0, 80.0, 96.0, 112.0, 128.0] {
+            cx.simulate_click(point(px(340.0), px(y)), Modifiers::none());
+        }
+        assert!(toggled.get() > 0, "the control is not where the row ends");
+    }
+
+    #[gpui::test]
+    fn an_open_list_is_above_the_row_below_it(cx: &mut TestAppContext) {
+        let (view, _, picked, below) = probe(true, "加速代理由第三方提供。");
+        let (_view, cx) = cx.add_window_view(|_window, _cx| view);
+
+        // Walk down the column of the control. Every click the open list
+        // covers has to reach the list; the row below may only take the ones
+        // under it, so a hit on that row followed by a hit on the list would
+        // mean the row is painted over the list.
+        let mut hits = String::new();
+        let mut saw_list = false;
+        let mut saw_below = false;
+        for y in (20..=160).step_by(2) {
+            let before = (picked.get(), below.get());
+            cx.simulate_click(point(px(250.0), px(y as f32)), Modifiers::none());
+            let after = (picked.get(), below.get());
+            if after.0 > before.0 {
+                assert!(!saw_below, "the row below covers the list at y={y}: {hits}");
+                saw_list = true;
+                hits.push('L');
+            } else if after.1 > before.1 {
+                saw_below = true;
+                hits.push('B');
+            } else {
+                hits.push('.');
+            }
+        }
+        println!("hits from y=20 to 160: {hits}");
+        assert!(saw_list, "no click reached the open list: {hits}");
+        assert!(saw_below, "the row below was never reached: {hits}");
+    }
 }

@@ -21,3 +21,7 @@ windows-sys.workspace = true
 
 [build-dependencies]
 embed-manifest.workspace = true
+
+[dev-dependencies]
+# The layout tests render the controls headlessly and read their bounds.
+gpui = { version = "0.3.0", default-features = false, features = ["test-support"] }

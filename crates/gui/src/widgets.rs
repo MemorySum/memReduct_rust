@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, canvas, div, px,
-    relative,
+    App, Bounds, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Window, canvas, deferred,
+    div, px, relative,
 };
 
 use crate::theme::Theme;
@@ -321,7 +321,10 @@ pub fn select(
     );
 
     if open {
-        container = container.child(list);
+        // The list keeps its place in the layout but is painted after every
+        // other element, so the rows and cards below the control cannot
+        // cover it.
+        container = container.child(deferred(list));
     }
 
     container
