@@ -78,14 +78,58 @@ jobs:
       - name: Build the installer
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
-          $iscc = @(
-            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-            'C:\Program Files\Inno Setup 6\ISCC.exe'
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          # Native commands below may exit non-zero on purpose (Chocolatey, ISCC),
+          # so keep PowerShell from turning that into a terminating error and
+          # report their output ourselves.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Continue'
+
+          function Find-Iscc {
+            $candidates = @(
+              (Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+              'C:\Program Files\Inno Setup 6\ISCC.exe'
+              'C:\Program Files (x86)\Inno Setup 5\ISCC.exe'
+            )
+            foreach ($candidate in $candidates) {
+              if ($candidate -and (Test-Path $candidate)) { return $candidate }
+            }
+            $found = Get-ChildItem 'C:\Program Files (x86)', 'C:\Program Files' -Filter 'ISCC.exe' -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($found) { return $found.FullName }
+            return $null
+          }
+
+          # The runner image already ships Inno Setup: only install when missing.
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host 'Inno Setup is not installed, fetching it with Chocolatey...'
+            $choco = (choco install innosetup --no-progress -y 2>&1 | Out-String)
+            Write-Host $choco
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output ("::error title=choco install innosetup failed ({0})::{1}" -f $LASTEXITCODE, ($choco -replace "`r?`n", '%0A'))
+            }
+            $iscc = Find-Iscc
+          }
           if (-not $iscc) { throw 'ISCC.exe was not found after installing Inno Setup' }
-          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" 'installer\memreduct.iss'
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Write-Host "Using ISCC: $iscc"
+
+          $version = '${{ steps.version.outputs.version }}'
+          # Pass the output directory explicitly instead of relying on how ISCC
+          # resolves the relative OutputDir of the script.
+          $outDir = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $log = Join-Path $outDir 'iscc.log'
+          $arguments = @("/DMyAppVersion=$version", "/O$outDir", 'installer\memreduct.iss')
+          Write-Host "ISCC $($arguments -join ' ')"
+          & $iscc @arguments 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = ((Get-Content $log -Tail 40 -ErrorAction SilentlyContinue) -join "`n")
+            Write-Output ("::error title=ISCC failed ({0})::{1}" -f $code, ($tail -replace "`r?`n", '%0A'))
+            throw "ISCC failed with exit code $code"
+          }
+          Get-ChildItem $outDir -File | Select-Object Name, Length | Format-Table
 
       - name: Upload the packages
         uses: actions/upload-artifact@v4
@@ -102,6 +146,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # gh release view exits 1 when the release does not exist yet.
+          $PSNativeCommandUseErrorActionPreference = $false
           $files = Get-ChildItem 'dist' -File |
             Where-Object { $_.Extension -in '.zip', '.exe' } |
             ForEach-Object { $_.FullName }
