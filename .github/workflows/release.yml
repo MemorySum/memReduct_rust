@@ -113,6 +113,14 @@ jobs:
           }
           if (-not $iscc) { throw 'ISCC.exe was not found after installing Inno Setup' }
           Write-Host "Using ISCC: $iscc"
+          # Reported as an annotation so it is readable without the job log.
+          $isl = Get-ChildItem (Split-Path $iscc -Parent) -Recurse -Filter '*.isl' -ErrorAction SilentlyContinue |
+            Select-Object -First 20 -ExpandProperty FullName
+          if ($isl) {
+            Write-Output ("::notice title=Inno language files::{0}" -f (($isl -join "`n") -replace "`r?`n", '%0A'))
+          } else {
+            Write-Output '::notice title=Inno language files::none found'
+          }
 
           $version = '${{ steps.version.outputs.version }}'
           # Pass the output directory explicitly instead of relying on how ISCC

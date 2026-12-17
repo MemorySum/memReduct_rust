@@ -38,8 +38,10 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName={#MyAppName}
 
-[Languages]
-Name: "english"; MessagesFile: "compiler:Languages\English.isl"
+; No [Languages] section on purpose: the compiler then falls back to its
+; built-in English messages. Referencing compiler:Languages\English.isl fails
+; on installations that do not ship the language files (seen with the
+; Inno Setup 6.7.1 build on the GitHub runner).
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
