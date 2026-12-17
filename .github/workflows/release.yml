@@ -1,0 +1,116 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out the sources
+        uses: actions/checkout@v4
+
+      # The project is Windows-only and is verified with the GNU toolchain:
+      # windows-sys declares its imports as raw-dylib, so rustc needs a
+      # MinGW-w64 dlltool and linker on PATH (see build.ps1).
+      - name: Install the GNU toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: Install MinGW-w64
+        shell: pwsh
+        run: |
+          choco install mingw --no-progress -y
+          $bin = @(
+            'C:\ProgramData\mingw64\mingw64\bin',
+            'C:\ProgramData\mingw64\bin',
+            'C:\tools\mingw64\bin'
+          ) | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          if (-not $bin) {
+            $found = Get-ChildItem 'C:\ProgramData\mingw64' -Recurse -Filter 'gcc.exe' -Depth 4 -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($found) { $bin = $found.DirectoryName }
+          }
+          if (-not $bin) { throw 'gcc.exe was not found after installing MinGW-w64' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "MinGW-w64 on PATH: $bin"
+
+      - name: Build
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Resolve the version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+            $version = ($metadata.packages | Where-Object { $_.name -eq 'memreduct' } | Select-Object -First 1).version
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "version: $version"
+
+      - name: Build the portable package
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $stage = Join-Path $PWD 'dist\stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'target\release\memreduct.exe' $stage
+          Copy-Item 'target\release\memreduct-cli.exe' $stage
+          Copy-Item 'LICENSE' $stage
+          $zip = "dist\memreduct-$version-win64.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+          Write-Host "created $zip"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe was not found after installing Inno Setup' }
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" 'installer\memreduct.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: memreduct-${{ steps.version.outputs.version }}-win64
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem 'dist' -File |
+            Where-Object { $_.Extension -in '.zip', '.exe' } |
+            ForEach-Object { $_.FullName }
+          # Re-running the workflow on an existing tag replaces the assets
+          # instead of failing on the release that is already there.
+          gh release view $env:GITHUB_REF_NAME
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME @files --title $env:GITHUB_REF_NAME --generate-notes
+          } else {
+            gh release upload $env:GITHUB_REF_NAME @files --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh failed with exit code $LASTEXITCODE" }

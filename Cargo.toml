@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/gui", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight real-time memory management application (Rust rewrite of Mem Reduct)"
+license = "GPL-3.0"
+publish = false
+
+[workspace.dependencies]
+memreduct-core = { path = "crates/core" }
+async-channel = "2.5"
+clap = { version = "4.6", features = ["derive"] }
+embed-manifest = "1.5"
+# gpui embeds its own application manifest when its default features are
+# on, which collides with ours at link time; keep them off and carry the
+# manifest ourselves (see crates/gui/app.manifest).
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform_windows = { version = "0.3.0", default-features = false, features = ["d3d11"] }
+raw-window-handle = "0.6"
+serde_json = "1"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

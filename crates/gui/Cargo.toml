@@ -1,0 +1,23 @@
+[package]
+name = "memreduct"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "memreduct"
+path = "src/main.rs"
+
+[dependencies]
+memreduct-core.workspace = true
+async-channel.workspace = true
+gpui.workspace = true
+gpui_platform_windows.workspace = true
+raw-window-handle.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+embed-manifest.workspace = true
