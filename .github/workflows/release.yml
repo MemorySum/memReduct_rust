@@ -47,7 +47,21 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: cargo build --release --locked
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Continue'
+          $log = Join-Path $PWD 'build.log'
+          cargo build --release --locked 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+          # build.rs only warns when windres is missing, so a release without
+          # the application icon has to fail here instead of shipping.
+          $missing = Select-String -Path $log -Pattern 'built without an icon' -ErrorAction SilentlyContinue
+          if ($missing) {
+            $lines = ($missing | ForEach-Object { $_.Line.Trim() }) -join "`n"
+            Write-Output ("::error title=Application icon missing::{0}" -f ($lines -replace "`r?`n", '%0A'))
+            throw 'the executables were built without the application icon'
+          }
+          Write-Host 'the application icon is embedded'
 
       - name: Resolve the version
         id: version
