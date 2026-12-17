@@ -56,6 +56,8 @@ pub enum Dialog {
     ConfirmReset,
     ConfirmFreeze { region: u32 },
     Message { title: String, text: String },
+    /// A new version waits, with the page it is downloaded from.
+    Update { title: String, text: String, url: String },
     About,
 }
 
@@ -99,7 +101,7 @@ pub struct AppView {
     hotkey: Option<HotkeyHandle>,
     clean_rx: Option<Receiver<CleanOutcome>>,
     clean_source: CleanSource,
-    update_rx: Option<Receiver<Result<String, String>>>,
+    update_rx: Option<Receiver<Result<update::Release, String>>>,
     icon_key: Option<(u32, IconStyle)>,
     main_visible: bool,
     /// The window is created hidden, so it still has to be placed the first
@@ -280,7 +282,7 @@ impl AppView {
         let checked = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(result) = checked {
             self.update_rx = None;
-            self.finish_update(result);
+            self.finish_update(result, cx);
         }
     }
 
@@ -597,29 +599,42 @@ impl AppView {
         }
 
         self.update_status = self.lang.t("IDS_UPDATE_CHECKING");
-        let url = self.settings.update_url.clone();
+        let update_channel = self.settings.update_channel;
+        let route = self.settings.update_route;
+        let proxy = self.settings.update_proxy.clone();
 
         let (tx, rx) = channel();
         self.update_rx = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(update::latest_version(&url));
+            let _ = tx.send(update::check(update_channel, route, &proxy));
         });
     }
 
-    fn finish_update(&mut self, result: Result<String, String>) {
-        let text = match &result {
-            Ok(latest) if update::is_newer(latest, memreduct_core::APP_VERSION) => {
-                self.lang.t_fmt("IDS_UPDATE_AVAILABLE", latest)
+    fn finish_update(&mut self, result: Result<update::Release, String>, cx: &mut Context<Self>) {
+        let title = self.lang.t("IDS_CHECKUPDATES");
+        match &result {
+            Ok(release) if update::is_newer(&release.version, memreduct_core::APP_VERSION) => {
+                let text = self.lang.t_fmt("IDS_UPDATE_AVAILABLE", &release.version);
+                let url = update::download_url(
+                    release,
+                    self.settings.update_route,
+                    &self.settings.update_proxy,
+                );
+                self.update_status = text.clone();
+                self.dialog = Some(Dialog::Update { title, text, url });
             }
-            Ok(_) => self.lang.t("IDS_UPDATE_NONE"),
-            Err(_) => self.lang.t("IDS_UPDATE_ERROR"),
-        };
-
-        self.update_status = text.clone();
-        self.dialog = Some(Dialog::Message {
-            title: self.lang.t("IDS_CHECKUPDATES"),
-            text,
-        });
+            Ok(_) => {
+                let text = self.lang.t("IDS_UPDATE_NONE");
+                self.update_status = text.clone();
+                self.dialog = Some(Dialog::Message { title, text });
+            }
+            Err(_) => {
+                let text = self.lang.t("IDS_UPDATE_ERROR");
+                self.update_status = text.clone();
+                self.dialog = Some(Dialog::Message { title, text });
+            }
+        }
+        cx.notify();
     }
 
     // --------------------------------------------------------------- settings
@@ -764,6 +779,10 @@ impl AppView {
 
     pub fn open_website(&mut self) {
         open_path(APP_WEBSITE);
+    }
+
+    pub fn open_url(&mut self, url: &str) {
+        open_path(url);
     }
 
     pub fn open_config_folder(&mut self) {

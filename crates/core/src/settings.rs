@@ -2,6 +2,7 @@
 //! an existing configuration can be dropped in unchanged.
 
 use crate::config::Config;
+use crate::update::{PROXY_PRESETS, UpdateChannel, UpdateRoute};
 
 pub const DEFAULT_AUTOREDUCT_VALUE: u32 = 90;
 pub const DEFAULT_AUTOREDUCT_INTERVAL: u32 = 30;
@@ -72,7 +73,9 @@ pub struct Settings {
 
     // Statistics / misc
     pub statistic_last_reduct: i64,
-    pub update_url: String,
+    pub update_channel: UpdateChannel,
+    pub update_route: UpdateRoute,
+    pub update_proxy: String,
 }
 
 impl Default for Settings {
@@ -122,8 +125,9 @@ impl Default for Settings {
             log_clean_results: false,
 
             statistic_last_reduct: 0,
-            update_url: "https://api.github.com/repos/henrypp/memreduct/releases/latest"
-                .to_string(),
+            update_channel: UpdateChannel::default(),
+            update_route: UpdateRoute::default(),
+            update_proxy: PROXY_PRESETS[0].to_string(),
         }
     }
 }
@@ -201,7 +205,13 @@ impl Settings {
             log_clean_results: config.get_bool("LogCleanResults", d.log_clean_results),
 
             statistic_last_reduct: config.get_i64("StatisticLastReduct", d.statistic_last_reduct),
-            update_url: config.get_string("UpdateUrl", &d.update_url),
+            update_channel: UpdateChannel::from_u8(
+                config.get_u32("UpdateChannel", d.update_channel.as_u8() as u32) as u8,
+            ),
+            update_route: UpdateRoute::from_u8(
+                config.get_u32("UpdateRoute", d.update_route.as_u8() as u32) as u8,
+            ),
+            update_proxy: config.get_string("UpdateProxy", &d.update_proxy),
         }
     }
 
@@ -250,7 +260,9 @@ impl Settings {
         config.set("LogCleanResults", self.log_clean_results as u8);
 
         config.set("StatisticLastReduct", self.statistic_last_reduct);
-        config.set("UpdateUrl", &self.update_url);
+        config.set("UpdateChannel", self.update_channel.as_u8());
+        config.set("UpdateRoute", self.update_route.as_u8());
+        config.set("UpdateProxy", &self.update_proxy);
     }
 }
 

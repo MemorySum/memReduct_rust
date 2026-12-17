@@ -149,6 +149,19 @@ const EN: &[(&str, &str)] = &[
     ("IDS_REGIONS", "Regions"),
     ("IDS_FREED", "Freed"),
     ("IDS_RUNNING", "Running"),
+    ("IDS_UPDATE_TITLE", "Updates"),
+    ("IDS_UPDATE_CHANNEL", "Update channel"),
+    ("IDS_UPDATE_CHANNEL_HINT", "Beta releases arrive early and may be less stable than stable releases. After switching from beta to stable, an update only arrives once the stable version number is higher than the current one."),
+    ("IDS_UPDATE_CHANNEL_STABLE", "Stable"),
+    ("IDS_UPDATE_CHANNEL_BETA", "Beta"),
+    ("IDS_UPDATE_ROUTE", "Download route"),
+    ("IDS_UPDATE_ROUTE_HINT", "Acceleration proxies are provided by third parties, which learn your IP address and the address you request."),
+    ("IDS_UPDATE_ROUTE_AUTO", "Automatic (GitHub, proxies)"),
+    ("IDS_UPDATE_ROUTE_DIRECT", "GitHub only"),
+    ("IDS_UPDATE_ROUTE_PROXY", "Proxy only"),
+    ("IDS_UPDATE_PROXY", "Acceleration proxy"),
+    ("IDS_UPDATE_PROXY_HINT", "When GitHub cannot be reached, this proxy and the other built-in ones are tried in turn."),
+    ("IDS_UPDATE_DOWNLOAD", "Download update"),
 ];
 
 const ZH: &[(&str, &str)] = &[
@@ -291,6 +304,19 @@ const ZH: &[(&str, &str)] = &[
     ("IDS_REGIONS", "区域"),
     ("IDS_FREED", "释放"),
     ("IDS_RUNNING", "运行中"),
+    ("IDS_UPDATE_TITLE", "更新"),
+    ("IDS_UPDATE_CHANNEL", "更新通道"),
+    ("IDS_UPDATE_CHANNEL_HINT", "测试版提前提供新功能，稳定性可能不及稳定版。由测试版切换到稳定版后，需等到稳定版的版本号高于当前版本才会更新。"),
+    ("IDS_UPDATE_CHANNEL_STABLE", "稳定版"),
+    ("IDS_UPDATE_CHANNEL_BETA", "测试版"),
+    ("IDS_UPDATE_ROUTE", "下载线路"),
+    ("IDS_UPDATE_ROUTE_HINT", "加速代理由第三方提供，可获知本机的 IP 地址及所请求的地址。"),
+    ("IDS_UPDATE_ROUTE_AUTO", "自动（GitHub、加速代理）"),
+    ("IDS_UPDATE_ROUTE_DIRECT", "直连 GitHub"),
+    ("IDS_UPDATE_ROUTE_PROXY", "仅加速代理"),
+    ("IDS_UPDATE_PROXY", "加速代理"),
+    ("IDS_UPDATE_PROXY_HINT", "GitHub 连接失败时，依次尝试此代理和其他内置代理。"),
+    ("IDS_UPDATE_DOWNLOAD", "下载更新"),
 ];
 
 fn table_to_map(table: &[(&str, &str)]) -> HashMap<String, String> {

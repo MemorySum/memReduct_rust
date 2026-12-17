@@ -13,6 +13,7 @@ pub fn title(view: &AppView, dialog: &Dialog) -> String {
         Dialog::ConfirmReset => view.lang.t("IDS_RESET"),
         Dialog::ConfirmFreeze { .. } => view.lang.t("IDS_TITLE_3"),
         Dialog::Message { title, .. } => title.clone(),
+        Dialog::Update { title, .. } => title.clone(),
         Dialog::About => view.lang.t("IDS_ABOUT"),
     }
 }
@@ -31,6 +32,7 @@ pub fn overlay(view: &AppView, cx: &mut Context<AppView>) -> Div {
         Dialog::ConfirmReset => confirm_reset(view, cx),
         Dialog::ConfirmFreeze { region } => confirm_freeze(view, *region, cx),
         Dialog::Message { text, .. } => message(view, text, cx),
+        Dialog::Update { text, url, .. } => update_available(view, text, url, cx),
         Dialog::About => about(view, cx),
     };
 
@@ -217,6 +219,45 @@ fn message(view: &AppView, text: &str, cx: &mut Context<AppView>) -> Div {
                     true,
                     false,
                     cx.listener(|this, _event, _window, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                )),
+        )
+}
+
+fn update_available(view: &AppView, text: &str, url: &str, cx: &mut Context<AppView>) -> Div {
+    let theme = view.theme;
+    let url = url.to_string();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(u(10.0))
+        .child(div().text_size(u(13.0)).child(text.to_string()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(u(8.0))
+                .child(widgets::button(
+                    view.lang.t("IDS_OK"),
+                    &theme,
+                    false,
+                    false,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(widgets::button(
+                    view.lang.t("IDS_UPDATE_DOWNLOAD"),
+                    &theme,
+                    true,
+                    false,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.open_url(&url);
                         this.dialog = None;
                         cx.notify();
                     }),

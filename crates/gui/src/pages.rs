@@ -6,6 +6,7 @@ use memreduct_core::hotkey::format_hotkey;
 use memreduct_core::native::{MemoryRegion, cleaner, tweaks};
 use memreduct_core::native::cleaner::CleanSource;
 use memreduct_core::settings;
+use memreduct_core::update::{self, UpdateChannel, UpdateRoute};
 use memreduct_core::util::format_bytes;
 use memreduct_core::{APP_NAME, APP_VERSION};
 
@@ -501,7 +502,7 @@ fn general(view: &AppView, cx: &mut Context<AppView>) -> Div {
                                 this.open_select = flip(this.open_select, "language");
                                 cx.notify();
                             }),
-                            cx.listener(|this, index, _window, cx| {
+                            cx.listener(|this, index: &usize, _window, cx| {
                                 if let Some(name) = this.languages.get(*index).cloned() {
                                     this.settings.language = name;
                                 }
@@ -1033,6 +1034,125 @@ fn action_row(
 
 // ------------------------------------------------------------------ advanced
 
+/// A setting with a title, an explanation and its control on the right.
+fn setting_row(
+    theme: &crate::theme::Theme,
+    title: String,
+    hint: String,
+    control: Div,
+) -> Div {
+    widgets::row()
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(u(2.0))
+                .child(div().text_size(u(13.0)).text_color(theme.text).child(title))
+                .child(
+                    div()
+                        .text_size(u(12.0))
+                        .text_color(theme.text_muted)
+                        .child(hint),
+                ),
+        )
+        .child(div().w(u(190.0)).child(control))
+}
+
+/// Which releases count as updates and how the check reaches GitHub.
+fn update_card(view: &AppView, cx: &mut Context<AppView>) -> Div {
+    let theme = view.theme;
+
+    let channels = vec![
+        view.lang.t("IDS_UPDATE_CHANNEL_STABLE"),
+        view.lang.t("IDS_UPDATE_CHANNEL_BETA"),
+    ];
+    let routes = vec![
+        view.lang.t("IDS_UPDATE_ROUTE_AUTO"),
+        view.lang.t("IDS_UPDATE_ROUTE_DIRECT"),
+        view.lang.t("IDS_UPDATE_ROUTE_PROXY"),
+    ];
+    let proxies: Vec<String> = update::PROXY_PRESETS
+        .iter()
+        .map(|proxy| proxy.to_string())
+        .collect();
+
+    let channel_current = channels[view.settings.update_channel.as_u8() as usize].clone();
+    let route_current = routes[view.settings.update_route.as_u8() as usize].clone();
+    let proxy_current = view.settings.update_proxy.clone();
+
+    widgets::card(&theme)
+        .child(widgets::section_title(view.lang.t("IDS_UPDATE_TITLE"), &theme))
+        .child(setting_row(
+            &theme,
+            view.lang.t("IDS_UPDATE_CHANNEL"),
+            view.lang.t("IDS_UPDATE_CHANNEL_HINT"),
+            widgets::select(
+                "update-channel",
+                channel_current,
+                options(&channels),
+                view.open_select == Some("update-channel"),
+                &theme,
+                cx.listener(|this, _event, _window, cx| {
+                    this.open_select = flip(this.open_select, "update-channel");
+                    cx.notify();
+                }),
+                cx.listener(|this, index: &usize, _window, cx| {
+                    this.settings.update_channel = UpdateChannel::from_u8(*index as u8);
+                    this.open_select = None;
+                    this.save_config(cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(setting_row(
+            &theme,
+            view.lang.t("IDS_UPDATE_ROUTE"),
+            view.lang.t("IDS_UPDATE_ROUTE_HINT"),
+            widgets::select(
+                "update-route",
+                route_current,
+                options(&routes),
+                view.open_select == Some("update-route"),
+                &theme,
+                cx.listener(|this, _event, _window, cx| {
+                    this.open_select = flip(this.open_select, "update-route");
+                    cx.notify();
+                }),
+                cx.listener(|this, index: &usize, _window, cx| {
+                    this.settings.update_route = UpdateRoute::from_u8(*index as u8);
+                    this.open_select = None;
+                    this.save_config(cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(setting_row(
+            &theme,
+            view.lang.t("IDS_UPDATE_PROXY"),
+            view.lang.t("IDS_UPDATE_PROXY_HINT"),
+            widgets::select(
+                "update-proxy",
+                proxy_current,
+                options(&proxies),
+                view.open_select == Some("update-proxy"),
+                &theme,
+                cx.listener(|this, _event, _window, cx| {
+                    this.open_select = flip(this.open_select, "update-proxy");
+                    cx.notify();
+                }),
+                cx.listener(|this, index: &usize, _window, cx| {
+                    if let Some(proxy) = update::PROXY_PRESETS.get(*index) {
+                        this.settings.update_proxy = proxy.to_string();
+                    }
+                    this.open_select = None;
+                    this.save_config(cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+}
+
 fn advanced(view: &AppView, cx: &mut Context<AppView>) -> Div {
     let theme = view.theme;
     let mut column = div().flex().flex_col().gap(u(14.0));
@@ -1171,6 +1291,8 @@ fn advanced(view: &AppView, cx: &mut Context<AppView>) -> Div {
         ));
     }
     column = column.child(elevation);
+
+    column = column.child(update_card(view, cx));
 
     column = column.child(
         widgets::card(&theme)
