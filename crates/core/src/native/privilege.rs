@@ -5,6 +5,7 @@ use windows_sys::Win32::Security::{
     SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES,
     TOKEN_QUERY, TokenElevation,
 };
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -102,7 +103,19 @@ pub fn enable_privileges() -> Vec<String> {
 
 /// Restart this executable through the UAC elevation prompt.
 /// Returns true when the elevated instance was started.
+///
+/// The shell shows the prompt and pumps the message loop while it waits, so
+/// the call runs on a thread of its own: pumping on the caller's thread would
+/// re-enter its window procedure in the middle of the click handler. The
+/// caller still waits for the answer, exactly as it did before.
 pub fn relaunch_as_admin(args: Option<&str>) -> bool {
+    let args = args.map(str::to_string);
+    std::thread::spawn(move || relaunch(args.as_deref()))
+        .join()
+        .unwrap_or(false)
+}
+
+fn relaunch(args: Option<&str>) -> bool {
     let exe = to_wide(&crate::util::exe_path().to_string_lossy());
     let verb = to_wide("runas");
     let params = args.map(to_wide);
@@ -112,8 +125,10 @@ pub fn relaunch_as_admin(args: Option<&str>) -> bool {
         .unwrap_or(std::ptr::null());
 
     // SAFETY: the structure is zeroed, cbSize is set, and all pointers refer
-    // to NUL-terminated buffers that outlive the call.
+    // to NUL-terminated buffers that outlive the call. The apartment is this
+    // thread's own; a non-negative result means it must be undone again.
     unsafe {
+        let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
         info.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -124,6 +139,9 @@ pub fn relaunch_as_admin(args: Option<&str>) -> bool {
         let ok = ShellExecuteExW(&mut info) != FALSE;
         if ok && !info.hProcess.is_null() {
             CloseHandle(info.hProcess);
+        }
+        if com >= 0 {
+            CoUninitialize();
         }
         ok
     }

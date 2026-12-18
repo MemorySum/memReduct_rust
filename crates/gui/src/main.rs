@@ -14,6 +14,9 @@ mod theme;
 mod widgets;
 mod win;
 
+use std::io::Write;
+use std::path::PathBuf;
+
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use memreduct_core::config::Config;
 use memreduct_core::settings::Settings;
@@ -30,7 +33,41 @@ fn application() -> gpui::Application {
     ))
 }
 
+/// A panic inside a window message handler ends the process, and the Windows
+/// subsystem binary has no console to print it to. Write the panic to a file
+/// next to the configuration instead, so a crash can be read afterwards.
+fn install_panic_log() {
+    let config = Config::load();
+    let mut path = config
+        .path
+        .parent()
+        .map(|dir| dir.join("memreduct-crash.log"))
+        .unwrap_or_else(|| PathBuf::from("memreduct-crash.log"));
+    if let Some(dir) = path.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
+            path = std::env::temp_dir().join("memreduct-crash.log");
+        }
+    }
+    install_panic_log_at(path);
+}
+
+fn install_panic_log_at(path: PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "{} {info}", memreduct_core::util::now_unix());
+        }
+        previous(info);
+    }));
+}
+
 fn main() {
+    install_panic_log();
+
     let args: Vec<String> = std::env::args().collect();
     if memreduct_core::cli::wants_cli(&args) {
         // The Windows subsystem starts without a console, and the forwarded
@@ -101,6 +138,29 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_is_written_to_the_crash_log() {
+        let path = std::env::temp_dir().join(format!(
+            "memreduct-crash-{}.log",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let original = std::panic::take_hook();
+        install_panic_log_at(path.clone());
+        let _ = std::panic::catch_unwind(|| panic!("the window procedure exploded"));
+        std::panic::set_hook(original);
+
+        let text = std::fs::read_to_string(&path).expect("the crash log is written");
+        assert!(text.contains("the window procedure exploded"), "{text}");
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// Only one instance may own the tray icon.

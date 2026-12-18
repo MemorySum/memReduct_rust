@@ -17,6 +17,7 @@ use memreduct_core::tray::{self, MenuEntry, TrayEvent, TrayHandle};
 use memreduct_core::util::to_wide;
 use memreduct_core::{APP_NAME, APP_WEBSITE, autostart, logging, skipuac, update, util};
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -1051,21 +1052,38 @@ fn key_to_vk(key: &str) -> Option<u32> {
     Some(vk)
 }
 
+/// Hand a target to the shell.
+///
+/// `ShellExecuteW` pumps the message loop while it works, and GPUI handles
+/// window messages synchronously on the thread that called it: a message
+/// delivered during that pump re-enters the window procedure while the click
+/// handler is still running, and a panic there ends the process. The call
+/// therefore runs on a thread of its own, which has its own message queue and
+/// its own COM apartment, instead of borrowing the one the window lives in.
 pub fn open_path(target: &str) {
-    let verb = to_wide("open");
-    let file = to_wide(target);
-    // SAFETY: every pointer refers to a NUL-terminated buffer that outlives
-    // the call, and the shell owns the result.
-    unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    let target = target.to_string();
+    thread::spawn(move || {
+        let verb = to_wide("open");
+        let file = to_wide(&target);
+        // SAFETY: every pointer refers to a NUL-terminated buffer that
+        // outlives the call, and the shell owns the result. The apartment is
+        // this thread's own and is torn down before the thread ends; a
+        // non-negative result means it was initialized and must be undone.
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            if com >= 0 {
+                CoUninitialize();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
