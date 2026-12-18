@@ -95,6 +95,9 @@ pub struct AppView {
     pub open_color: Option<&'static str>,
     pub font_names: Vec<String>,
     pub theme: Theme,
+    /// Nothing outside the process is touched: no cleaning, no registry or
+    /// task changes, no browser, no relaunch. Only the tests set this.
+    pub dry_run: bool,
 
     hwnd: Option<HWND>,
     tray: Option<TrayHandle>,
@@ -122,14 +125,6 @@ impl AppView {
         hwnd: Option<HWND>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start_minimized = settings.start_minimized;
-        let check_updates = settings.check_updates;
-        let config_path = config.path.display().to_string();
-        let portable = config.portable;
-        let lang = Lang::load(&settings.language);
-        let font_names = cx.text_system().all_font_names();
-        let theme = Theme::new(settings.use_dark_theme);
-
         let (event_tx, event_rx) = async_channel::unbounded::<Event>();
 
         let tray = {
@@ -168,55 +163,15 @@ impl AppView {
             }
         };
 
-        let mut view = Self {
-            config,
-            settings,
-            lang,
-            languages: i18n::available(),
-            config_path,
-            portable,
-            page: Page::Overview,
-            dialog: None,
-            dont_ask: false,
-            freeze_warned: false,
-            tweaks: native::tweaks::states(),
-            elevated: native::is_elevated(),
-            os_version: native::os_version(),
-            hotkey_capture: false,
-            last_clean: String::new(),
-            update_status: String::new(),
-            cleaning: false,
-            info: native::query(),
-            history: Vec::new(),
-            open_select: None,
-            open_color: None,
-            font_names,
-            theme,
-            hwnd,
-            tray,
-            hotkey,
-            clean_rx: None,
-            clean_source: CleanSource::Manual,
-            update_rx: None,
-            icon_key: None,
-            main_visible: !start_minimized,
-            needs_placement: true,
-            exiting: false,
-            limits: Vec::new(),
-            intervals: Vec::new(),
-            last_tray_click: None,
-            last_refresh: Instant::now(),
-            _subscriptions: Vec::new(),
-        };
+        let mut view = Self::build(config, settings, hwnd, tray, hotkey, cx);
 
-        widgets::set_scale(view.settings.ui_scale);
         view.apply_window_icon();
         view.apply_always_on_top();
         view.apply_hotkey(cx);
         view.rebuild_tray_menu();
         view.refresh();
 
-        if check_updates {
+        if view.settings.check_updates {
             view.start_update_check();
         }
 
@@ -244,6 +199,80 @@ impl AppView {
         })
         .detach();
 
+        view
+    }
+
+    /// The state on its own: no window handle, no tray icon, no hotkey thread
+    /// and none of the background jobs.
+    fn build(
+        config: Config,
+        settings: Settings,
+        hwnd: Option<HWND>,
+        tray: Option<TrayHandle>,
+        hotkey: Option<HotkeyHandle>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let start_minimized = settings.start_minimized;
+        let config_path = config.path.display().to_string();
+        let portable = config.portable;
+        let lang = Lang::load(&settings.language);
+        let font_names = cx.text_system().all_font_names();
+        let theme = Theme::new(settings.use_dark_theme);
+
+        let view = Self {
+            config,
+            settings,
+            lang,
+            languages: i18n::available(),
+            config_path,
+            portable,
+            page: Page::Overview,
+            dialog: None,
+            dont_ask: false,
+            freeze_warned: false,
+            tweaks: native::tweaks::states(),
+            elevated: native::is_elevated(),
+            os_version: native::os_version(),
+            hotkey_capture: false,
+            last_clean: String::new(),
+            update_status: String::new(),
+            cleaning: false,
+            info: native::query(),
+            history: Vec::new(),
+            open_select: None,
+            open_color: None,
+            font_names,
+            theme,
+            dry_run: false,
+            hwnd,
+            tray,
+            hotkey,
+            clean_rx: None,
+            clean_source: CleanSource::Manual,
+            update_rx: None,
+            icon_key: None,
+            main_visible: !start_minimized,
+            needs_placement: true,
+            exiting: false,
+            limits: Vec::new(),
+            intervals: Vec::new(),
+            last_tray_click: None,
+            last_refresh: Instant::now(),
+            _subscriptions: Vec::new(),
+        };
+
+        widgets::set_scale(view.settings.ui_scale);
+        view
+    }
+
+    /// A view for the tests: the state without anything that reaches outside
+    /// the process.
+    #[cfg(test)]
+    pub fn new_for_test(config: Config, settings: Settings, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build(config, settings, None, None, None, cx);
+        view.dry_run = true;
+        view.rebuild_tray_menu();
+        view.refresh();
         view
     }
 
@@ -367,7 +396,9 @@ impl AppView {
         match action {
             1 => self.request_clean(CleanSource::Manual, cx),
             2 => {
-                let _ = std::process::Command::new("taskmgr.exe").spawn();
+                if !self.dry_run {
+                    let _ = std::process::Command::new("taskmgr.exe").spawn();
+                }
             }
             _ => self.toggle_main(),
         }
@@ -381,7 +412,11 @@ impl AppView {
                 self.page = Page::General;
                 self.set_main_visible(true);
             }
-            tray::CMD_WEBSITE => open_path(APP_WEBSITE),
+            tray::CMD_WEBSITE => {
+                if !self.dry_run {
+                    open_path(APP_WEBSITE);
+                }
+            }
             tray::CMD_ABOUT => {
                 self.dialog = Some(Dialog::About);
                 self.set_main_visible(true);
@@ -516,7 +551,7 @@ impl AppView {
     }
 
     fn start_clean(&mut self, source: CleanSource) {
-        if self.clean_rx.is_some() {
+        if self.dry_run || self.clean_rx.is_some() {
             return;
         }
 
@@ -594,7 +629,7 @@ impl AppView {
     // ---------------------------------------------------------------- updates
 
     pub fn start_update_check(&mut self) {
-        if self.update_rx.is_some() {
+        if self.dry_run || self.update_rx.is_some() {
             return;
         }
 
@@ -702,6 +737,9 @@ impl AppView {
     }
 
     pub fn apply_autostart(&mut self) {
+        if self.dry_run {
+            return;
+        }
         let enable = self.settings.load_on_startup;
         let via_task = self.settings.skip_uac_warning;
 
@@ -712,6 +750,9 @@ impl AppView {
     }
 
     pub fn apply_skip_uac(&mut self, cx: &mut Context<Self>) {
+        if self.dry_run {
+            return;
+        }
         let enable = self.settings.skip_uac_warning;
         let result = if enable {
             skipuac::enable()
@@ -772,20 +813,30 @@ impl AppView {
     }
 
     pub fn exit(&mut self, cx: &mut Context<Self>) {
+        if self.dry_run {
+            return;
+        }
         self.save_config(cx);
         self.exiting = true;
         cx.quit();
     }
 
     pub fn open_website(&mut self) {
-        open_path(APP_WEBSITE);
+        if !self.dry_run {
+            open_path(APP_WEBSITE);
+        }
     }
 
     pub fn open_url(&mut self, url: &str) {
-        open_path(url);
+        if !self.dry_run {
+            open_path(url);
+        }
     }
 
     pub fn open_config_folder(&mut self) {
+        if self.dry_run {
+            return;
+        }
         if let Some(dir) = self.config.path.parent() {
             open_path(&dir.display().to_string());
         }
@@ -1014,5 +1065,735 @@ pub fn open_path(target: &str) {
             std::ptr::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, InputPreference, Keystroke, KeystrokeEvent, Modifiers, TestAppContext};
+    use memreduct_core::native::cleaner::StepResult;
+
+    /// A view that reads and writes a throwaway configuration file and never
+    /// reaches outside the process.
+    fn view(cx: &mut TestAppContext, name: &str, settings: Settings) -> gpui::Entity<AppView> {
+        let path = std::env::temp_dir().join(format!(
+            "memreduct-app-{}-{name}.ini",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let config = Config::load_from(path, false);
+        cx.new(|cx| AppView::new_for_test(config, settings, cx))
+    }
+
+    fn plain(cx: &mut TestAppContext, name: &str) -> gpui::Entity<AppView> {
+        view(cx, name, Settings::default())
+    }
+
+    fn key_event(key: &str, modifiers: Modifiers) -> KeystrokeEvent {
+        KeystrokeEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.to_string(),
+                key_char: None,
+            },
+            input_preference: InputPreference::KeyBindings,
+            action: None,
+            context_stack: Vec::new(),
+        }
+    }
+
+    fn outcome(freed: u64) -> CleanOutcome {
+        CleanOutcome {
+            mask: cleaner::MASK_DEFAULT,
+            before: freed + 100,
+            after: 100,
+            freed,
+            steps: vec![StepResult {
+                region: cleaner::WORKING_SET,
+                status: Ok(()),
+            }],
+        }
+    }
+
+    // ------------------------------------------------------------- start-up
+
+    #[gpui::test]
+    fn a_new_view_starts_on_the_overview_without_a_dialog(cx: &mut TestAppContext) {
+        let view = plain(cx, "start");
+        view.update(cx, |this, _cx| {
+            assert_eq!(this.page, Page::Overview);
+            assert!(this.dialog.is_none());
+            assert!(this.dry_run);
+            assert!(!this.cleaning);
+            assert!(!this.exiting);
+            assert!(this.main_visible, "the window starts visible");
+            assert!(!this.history.is_empty(), "the graph has a first sample");
+            assert!(!this.limits.is_empty() && !this.intervals.is_empty());
+            assert!(this.update_rx.is_none() && this.clean_rx.is_none());
+        });
+    }
+
+    // ---------------------------------------------------------- pure helpers
+
+    #[test]
+    fn the_threshold_menu_lists_multiples_of_ten_around_the_value() {
+        let values = generate_values(90, 99);
+        assert!(values.contains(&90), "{values:?}");
+        assert!(values.contains(&10), "{values:?}");
+        assert!(values.iter().all(|v| *v > 0 && *v <= 99));
+        assert!(
+            values.windows(2).all(|w| w[0] < w[1]),
+            "sorted without repeats: {values:?}"
+        );
+        assert!(values.len() <= MAX_SUBMENU_ITEMS as usize);
+    }
+
+    #[test]
+    fn an_out_of_range_threshold_still_yields_a_usable_menu() {
+        for (value, max) in [(0, 99), (1, 99), (5000, 1440), (99, 99)] {
+            let values = generate_values(value, max);
+            assert!(!values.is_empty(), "{value} of {max}");
+            assert!(values.iter().all(|v| *v > 0 && *v <= max), "{values:?}");
+        }
+    }
+
+    #[test]
+    fn only_known_keys_can_be_captured() {
+        assert_eq!(key_to_vk("f1"), Some(0x70));
+        assert_eq!(key_to_vk("f24"), Some(0x87));
+        assert_eq!(key_to_vk("space"), Some(0x20));
+        assert_eq!(key_to_vk("enter"), Some(0x0D));
+        assert_eq!(key_to_vk("a"), Some(0x41));
+        assert_eq!(key_to_vk("A"), Some(0x41));
+        assert_eq!(key_to_vk("5"), Some(0x35));
+        assert_eq!(key_to_vk("f25"), None);
+        assert_eq!(key_to_vk("ab"), None);
+        assert_eq!(key_to_vk(""), None);
+        assert_eq!(key_to_vk("中"), None);
+    }
+
+    #[test]
+    fn automatic_cleaning_skips_the_freezing_regions_unless_allowed() {
+        let mut settings = Settings::default();
+        settings.reduct_mask = cleaner::MASK_ALL;
+        settings.allow_standby_list_cleanup = false;
+
+        let auto = AppView::effective_mask(&settings, CleanSource::Auto);
+        assert_eq!(auto & cleaner::MASK_FREEZES, 0);
+        assert_eq!(auto, cleaner::MASK_ALL & !cleaner::MASK_FREEZES);
+        assert_eq!(
+            AppView::effective_mask(&settings, CleanSource::Manual),
+            cleaner::MASK_ALL,
+            "a manual clean keeps every selected region"
+        );
+
+        settings.allow_standby_list_cleanup = true;
+        assert_eq!(
+            AppView::effective_mask(&settings, CleanSource::Auto),
+            cleaner::MASK_ALL
+        );
+    }
+
+    // ------------------------------------------------------------- keystrokes
+
+    #[gpui::test]
+    fn f1_opens_the_about_box_and_f2_the_general_page(cx: &mut TestAppContext) {
+        let view = plain(cx, "keys");
+        view.update(cx, |this, cx| {
+            this.on_keystroke(&key_event("f1", Modifiers::none()), cx);
+            assert_eq!(this.dialog, Some(Dialog::About));
+            this.on_keystroke(&key_event("f2", Modifiers::none()), cx);
+            assert_eq!(this.page, Page::General);
+        });
+    }
+
+    #[gpui::test]
+    fn a_modified_key_and_an_unknown_key_are_not_shortcuts(cx: &mut TestAppContext) {
+        let view = plain(cx, "keys-modified");
+        view.update(cx, |this, cx| {
+            for modifiers in [
+                Modifiers {
+                    control: true,
+                    ..Modifiers::none()
+                },
+                Modifiers {
+                    alt: true,
+                    ..Modifiers::none()
+                },
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            ] {
+                this.on_keystroke(&key_event("f1", modifiers), cx);
+                assert!(this.dialog.is_none(), "{modifiers:?} must not open anything");
+            }
+            this.on_keystroke(&key_event("x", Modifiers::none()), cx);
+            assert!(this.dialog.is_none());
+            assert_eq!(this.page, Page::Overview);
+        });
+    }
+
+    #[gpui::test]
+    fn capturing_a_hotkey_stores_the_combination(cx: &mut TestAppContext) {
+        let view = plain(cx, "capture");
+        view.update(cx, |this, cx| {
+            this.hotkey_capture = true;
+            this.on_keystroke(
+                &key_event(
+                    "f5",
+                    Modifiers {
+                        control: true,
+                        alt: true,
+                        ..Modifiers::none()
+                    },
+                ),
+                cx,
+            );
+            assert!(!this.hotkey_capture);
+            assert_eq!(
+                this.settings.hotkey_clean,
+                hotkey::encode_hotkey(false, true, true, 0x74)
+            );
+            assert_eq!(hotkey::format_hotkey(this.settings.hotkey_clean), "Ctrl+Alt+F5");
+        });
+    }
+
+    #[gpui::test]
+    fn escape_leaves_the_capture_and_an_unsupported_key_keeps_it_open(
+        cx: &mut TestAppContext,
+    ) {
+        let view = plain(cx, "capture-escape");
+        view.update(cx, |this, cx| {
+            let before = this.settings.hotkey_clean;
+
+            this.hotkey_capture = true;
+            this.on_keystroke(&key_event("escape", Modifiers::none()), cx);
+            assert!(!this.hotkey_capture);
+            assert_eq!(this.settings.hotkey_clean, before);
+
+            this.hotkey_capture = true;
+            this.on_keystroke(&key_event("中", Modifiers::none()), cx);
+            assert!(this.hotkey_capture, "an unsupported key keeps waiting");
+            assert_eq!(this.settings.hotkey_clean, before);
+        });
+    }
+
+    // ------------------------------------------------------------------ tray
+
+    #[gpui::test]
+    fn the_tray_menu_offers_every_region_and_both_thresholds(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-menu");
+        view.update(cx, |this, _cx| {
+            this.elevated = true;
+            this.os_version = (10, 0, 22631);
+            let (entries, limits, intervals) = build_tray_menu(this);
+
+            let submenus: Vec<&Vec<MenuEntry>> = entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    MenuEntry::Submenu { items, .. } => Some(items),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(submenus.len(), 3, "regions, threshold and interval");
+            assert_eq!(submenus[0].len(), cleaner::REGIONS.len());
+            assert_eq!(submenus[1].len(), limits.len() + 1, "plus the disable entry");
+            assert_eq!(submenus[2].len(), intervals.len() + 1);
+
+            for (index, (bit, _)) in cleaner::REGIONS.iter().enumerate() {
+                match &submenus[0][index] {
+                    MenuEntry::Item {
+                        id, checked, enabled, ..
+                    } => {
+                        assert_eq!(*id, tray::CMD_REGION_BASE + bit);
+                        assert_eq!(*checked, this.settings.reduct_mask & bit != 0);
+                        assert!(*enabled, "an administrator on Windows 10 may clean it");
+                    }
+                    other => panic!("region entry {index} is {other:?}"),
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn regions_the_system_cannot_clean_are_greyed_out(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-menu-old");
+        view.update(cx, |this, _cx| {
+            this.elevated = false;
+            let (entries, _, _) = build_tray_menu(this);
+            let regions = entries
+                .iter()
+                .find_map(|entry| match entry {
+                    MenuEntry::Submenu { items, .. } => Some(items),
+                    _ => None,
+                })
+                .expect("the region submenu is there");
+            for entry in regions {
+                match entry {
+                    MenuEntry::Item { enabled, .. } => {
+                        assert!(!enabled, "a standard user cannot clean anything")
+                    }
+                    other => panic!("unexpected entry {other:?}"),
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn the_tray_menu_toggles_a_region(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-region");
+        view.update(cx, |this, cx| {
+            let bit = cleaner::STANDBY_LIST;
+            assert_eq!(this.settings.reduct_mask & bit, 0);
+            this.on_tray_menu(tray::CMD_REGION_BASE + bit, cx);
+            assert_eq!(this.settings.reduct_mask & bit, bit);
+            this.on_tray_menu(tray::CMD_REGION_BASE + bit, cx);
+            assert_eq!(this.settings.reduct_mask & bit, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn the_tray_menu_sets_the_thresholds(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-thresholds");
+        view.update(cx, |this, cx| {
+            this.settings.autoreduct_enable = true;
+            this.settings.autoreduct_interval_enable = true;
+
+            this.on_tray_menu(CMD_LIMIT_DISABLE, cx);
+            assert!(!this.settings.autoreduct_enable);
+            this.on_tray_menu(CMD_INTERVAL_DISABLE, cx);
+            assert!(!this.settings.autoreduct_interval_enable);
+
+            let limits = this.limits.clone();
+            let intervals = this.intervals.clone();
+            assert!(!limits.is_empty() && !intervals.is_empty());
+
+            this.on_tray_menu(CMD_LIMIT_BASE, cx);
+            assert!(this.settings.autoreduct_enable);
+            assert_eq!(this.settings.autoreduct_value, limits[0]);
+
+            this.on_tray_menu(CMD_INTERVAL_BASE, cx);
+            assert!(this.settings.autoreduct_interval_enable);
+            assert_eq!(this.settings.autoreduct_interval_value, intervals[0]);
+        });
+    }
+
+    #[gpui::test]
+    fn an_unknown_tray_command_changes_nothing(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-unknown");
+        view.update(cx, |this, cx| {
+            let before = this.settings.clone();
+            let page = this.page;
+            this.on_tray_menu(9999, cx);
+            assert_eq!(this.settings, before);
+            assert_eq!(this.page, page);
+            assert!(this.dialog.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn the_tray_menu_opens_the_settings_and_the_about_box(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-open");
+        view.update(cx, |this, cx| {
+            this.set_main_visible(false);
+
+            this.on_tray_menu(tray::CMD_SETTINGS, cx);
+            assert_eq!(this.page, Page::General);
+            assert!(this.main_visible);
+
+            this.on_tray_menu(tray::CMD_ABOUT, cx);
+            assert_eq!(this.dialog, Some(Dialog::About));
+            assert!(this.main_visible);
+
+            this.on_tray_menu(tray::CMD_SHOW, cx);
+            assert!(!this.main_visible, "show/hide toggles the window");
+        });
+    }
+
+    #[gpui::test]
+    fn cleaning_from_the_tray_asks_first(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-clean");
+        view.update(cx, |this, cx| {
+            this.on_tray_menu(tray::CMD_CLEAN, cx);
+            assert!(matches!(this.dialog, Some(Dialog::ConfirmClean { .. })));
+            assert!(!this.cleaning);
+        });
+    }
+
+    #[gpui::test]
+    fn the_tray_commands_that_leave_the_process_do_nothing_in_a_dry_run(
+        cx: &mut TestAppContext,
+    ) {
+        let view = plain(cx, "tray-dry");
+        view.update(cx, |this, cx| {
+            let before = this.settings.clone();
+            this.on_tray_menu(tray::CMD_WEBSITE, cx);
+            this.on_tray_menu(tray::CMD_EXIT, cx);
+            assert!(!this.exiting, "a dry run must not quit the test process");
+            assert_eq!(this.settings, before);
+            assert!(this.dialog.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_double_click_only_acts_once(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-double");
+        view.update(cx, |this, cx| {
+            this.settings.tray_action_dc = 0;
+            let before = this.main_visible;
+            this.on_tray_event(TrayEvent::LeftClick, cx);
+            assert_eq!(this.main_visible, !before);
+            this.on_tray_event(TrayEvent::LeftDoubleClick, cx);
+            assert_eq!(
+                this.main_visible,
+                !before,
+                "the second half of a double click is ignored"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_tray_click_actions_follow_the_settings(cx: &mut TestAppContext) {
+        let view = plain(cx, "tray-actions");
+        view.update(cx, |this, cx| {
+            this.settings.tray_action_dc = 1;
+            this.tray_action(TrayAction::Single, cx);
+            assert!(matches!(this.dialog, Some(Dialog::ConfirmClean { .. })));
+
+            this.dialog = None;
+            this.settings.tray_action_mc = 2;
+            this.tray_action(TrayAction::Middle, cx);
+            assert!(this.dialog.is_none(), "opening the task manager is a no-op here");
+
+            this.settings.tray_action_mc = 0;
+            let before = this.main_visible;
+            this.tray_action(TrayAction::Middle, cx);
+            assert_eq!(this.main_visible, !before);
+        });
+    }
+
+    // -------------------------------------------------------------- cleaning
+
+    #[gpui::test]
+    fn a_manual_clean_asks_and_lists_the_selected_regions(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-confirm");
+        view.update(cx, |this, cx| {
+            this.request_clean(CleanSource::Manual, cx);
+            let Some(Dialog::ConfirmClean { regions }) = &this.dialog else {
+                panic!("the confirmation is missing");
+            };
+            for (bit, _) in cleaner::REGIONS {
+                let line = format!("- {}", region_name(this, bit));
+                let listed = regions.lines().any(|entry| entry == line);
+                assert_eq!(
+                    listed,
+                    this.settings.reduct_mask & bit != 0,
+                    "region {bit:#04x} in {regions:?}"
+                );
+            }
+            assert!(!this.cleaning);
+        });
+    }
+
+    #[gpui::test]
+    fn accepting_the_confirmation_starts_nothing_in_a_dry_run(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-accept");
+        view.update(cx, |this, cx| {
+            this.request_clean(CleanSource::Manual, cx);
+            this.dont_ask = true;
+            this.confirm_clean(cx);
+
+            assert!(this.dialog.is_none());
+            assert!(
+                !this.settings.show_reduct_confirmation,
+                "do not ask again is remembered"
+            );
+            assert!(!this.dont_ask, "the flag is consumed");
+            assert!(!this.cleaning);
+            assert!(this.clean_rx.is_none(), "no cleaning thread is started");
+        });
+    }
+
+    #[gpui::test]
+    fn an_automatic_clean_never_asks(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-auto");
+        view.update(cx, |this, cx| {
+            this.request_clean(CleanSource::Auto, cx);
+            assert!(this.dialog.is_none());
+            assert!(!this.cleaning);
+        });
+    }
+
+    #[gpui::test]
+    fn an_open_dialog_is_not_replaced_by_a_clean_request(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-busy");
+        view.update(cx, |this, cx| {
+            this.dialog = Some(Dialog::About);
+            this.request_clean(CleanSource::Manual, cx);
+            assert_eq!(this.dialog, Some(Dialog::About));
+        });
+    }
+
+    #[gpui::test]
+    fn the_global_hotkey_cleans_without_asking(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-hotkey");
+        view.update(cx, |this, cx| {
+            this.on_event(Event::Hotkey(HOTKEY_ID_CLEAN), cx);
+            assert!(
+                this.dialog.is_none(),
+                "the hotkey is documented as cleaning straight away"
+            );
+            assert!(!this.cleaning, "a dry run starts nothing");
+
+            this.on_event(Event::Hotkey(999), cx);
+            assert!(this.dialog.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_finished_clean_reports_the_freed_memory(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-finished");
+        view.update(cx, |this, cx| {
+            this.settings.log_clean_results = false;
+            this.settings.balloon_clean_results = false;
+            this.cleaning = true;
+            this.finish_clean(outcome(600), cx);
+
+            assert!(!this.cleaning);
+            assert!(this.last_clean.contains(&util::format_bytes(600)));
+            assert!(this.settings.statistic_last_reduct > 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_finished_job_is_picked_up_by_the_next_tick(cx: &mut TestAppContext) {
+        let view = plain(cx, "clean-poll");
+        view.update(cx, |this, cx| {
+            this.settings.log_clean_results = false;
+            this.settings.balloon_clean_results = false;
+            let (tx, rx) = channel();
+            tx.send(outcome(1024)).expect("the outcome is queued");
+            this.clean_rx = Some(rx);
+            this.cleaning = true;
+
+            this.poll_jobs(cx);
+            assert!(this.clean_rx.is_none());
+            assert!(!this.cleaning);
+            assert!(this.last_clean.contains(&util::format_bytes(1024)));
+        });
+    }
+
+    // --------------------------------------------------------------- updates
+
+    #[gpui::test]
+    fn a_newer_release_opens_the_download_dialog(cx: &mut TestAppContext) {
+        let view = plain(cx, "update-new");
+        view.update(cx, |this, cx| {
+            let release = update::Release {
+                tag: "v9.9.9".to_string(),
+                version: "9.9.9".to_string(),
+                asset: Some("memreduct-9.9.9-win64-setup.exe".to_string()),
+                via: None,
+            };
+            this.finish_update(Ok(release), cx);
+
+            let Some(Dialog::Update { text, url, .. }) = &this.dialog else {
+                panic!("the update dialog is missing");
+            };
+            assert!(text.contains("9.9.9"), "{text}");
+            assert!(url.contains("v9.9.9"), "{url}");
+            assert_eq!(this.update_status, *text);
+        });
+    }
+
+    #[gpui::test]
+    fn the_same_version_reports_that_there_is_nothing_new(cx: &mut TestAppContext) {
+        let view = plain(cx, "update-same");
+        view.update(cx, |this, cx| {
+            let release = update::Release {
+                tag: format!("v{}", memreduct_core::APP_VERSION),
+                version: memreduct_core::APP_VERSION.to_string(),
+                asset: None,
+                via: None,
+            };
+            this.finish_update(Ok(release), cx);
+
+            assert!(matches!(this.dialog, Some(Dialog::Message { .. })));
+            assert_eq!(this.update_status, this.lang.t("IDS_UPDATE_NONE"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_check_reports_the_error(cx: &mut TestAppContext) {
+        let view = plain(cx, "update-error");
+        view.update(cx, |this, cx| {
+            this.finish_update(Err("boom".to_string()), cx);
+            assert!(matches!(this.dialog, Some(Dialog::Message { .. })));
+            assert_eq!(this.update_status, this.lang.t("IDS_UPDATE_ERROR"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_dry_run_never_asks_the_update_server(cx: &mut TestAppContext) {
+        let view = plain(cx, "update-dry");
+        view.update(cx, |this, _cx| {
+            this.start_update_check();
+            assert!(this.update_rx.is_none());
+            assert!(this.update_status.is_empty());
+        });
+    }
+
+    // -------------------------------------------------------------- settings
+
+    #[gpui::test]
+    fn saving_writes_the_configuration_file(cx: &mut TestAppContext) {
+        let view = plain(cx, "save");
+        view.update(cx, |this, cx| {
+            this.settings.always_on_top = true;
+            this.save_config(cx);
+
+            let text = std::fs::read_to_string(&this.config.path).expect("the file is written");
+            assert!(text.contains("AlwaysOnTop=1"), "{text}");
+            assert!(this.dialog.is_none(), "a successful save reports nothing");
+        });
+    }
+
+    #[gpui::test]
+    fn switching_the_language_changes_the_text(cx: &mut TestAppContext) {
+        let view = plain(cx, "language");
+        view.update(cx, |this, _cx| {
+            assert_eq!(this.lang.name, "English");
+
+            this.settings.language = "简体中文".to_string();
+            this.apply_language();
+            assert_eq!(this.lang.name, "简体中文");
+            assert_eq!(this.lang.t("IDS_CLEAN"), "清理内存");
+
+            this.settings.language = "no such language".to_string();
+            this.apply_language();
+            assert_eq!(this.lang.name, "English", "an unknown language falls back");
+        });
+    }
+
+    #[gpui::test]
+    fn resetting_restores_every_default(cx: &mut TestAppContext) {
+        let view = plain(cx, "reset");
+        view.update(cx, |this, cx| {
+            this.settings.always_on_top = true;
+            this.settings.reduct_mask = 0;
+            this.settings.ui_scale = 1.5;
+            this.settings.language = "简体中文".to_string();
+            this.settings.update_route = update::UpdateRoute::Proxy;
+
+            this.reset_settings(cx);
+
+            assert_eq!(this.settings, Settings::default());
+            assert_eq!(this.lang.name, "English");
+            assert_eq!(this.page, Page::Overview, "the page is not part of the reset");
+        });
+    }
+
+    #[gpui::test]
+    fn a_dry_run_never_touches_the_system(cx: &mut TestAppContext) {
+        let view = plain(cx, "dry-run");
+        view.update(cx, |this, cx| {
+            this.settings.load_on_startup = true;
+            this.apply_autostart();
+            this.settings.skip_uac_warning = true;
+            this.apply_skip_uac(cx);
+            this.start_update_check();
+            this.open_website();
+            this.open_url("https://example.invalid/");
+            this.open_config_folder();
+            this.exit(cx);
+
+            assert!(
+                this.settings.skip_uac_warning,
+                "a failed scheduled task would have reverted it"
+            );
+            assert!(this.update_rx.is_none());
+            assert!(!this.exiting);
+            assert!(this.dialog.is_none());
+        });
+    }
+
+    // --------------------------------------------------------------- windows
+
+    #[gpui::test]
+    fn closing_the_window_hides_it_and_exiting_is_ignored_in_a_dry_run(
+        cx: &mut TestAppContext,
+    ) {
+        let view = plain(cx, "window");
+        view.update(cx, |this, cx| {
+            assert!(this.main_visible);
+            this.on_close_requested();
+            assert!(!this.main_visible, "closing hides to the tray");
+
+            this.toggle_main();
+            assert!(this.main_visible);
+
+            this.exit(cx);
+            assert!(!this.exiting);
+        });
+    }
+
+    // ---------------------------------------------------------- region names
+
+    #[gpui::test]
+    fn the_freezing_regions_are_marked(cx: &mut TestAppContext) {
+        let view = plain(cx, "region-names");
+        view.update(cx, |this, _cx| {
+            assert!(region_name(this, cleaner::STANDBY_LIST).ends_with('*'));
+            assert!(region_name(this, cleaner::MODIFIED_LIST).ends_with('*'));
+            assert!(!region_name(this, cleaner::WORKING_SET).ends_with('*'));
+            assert!(region_name(this, cleaner::REGISTRY_CACHE).contains("win8.1+"));
+            assert!(
+                region_name(this, cleaner::COMBINE_MEMORY_LISTS).contains("win10+")
+            );
+            assert!(region_list_text(this, 0).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn regions_the_system_cannot_clean_are_disabled(cx: &mut TestAppContext) {
+        let view = plain(cx, "region-enabled");
+        view.update(cx, |this, _cx| {
+            this.elevated = false;
+            for (bit, _) in cleaner::REGIONS {
+                assert!(!region_enabled(this, bit), "nothing works without privileges");
+            }
+
+            this.elevated = true;
+            this.os_version = (6, 1, 7601);
+            assert!(!region_enabled(this, cleaner::REGISTRY_CACHE));
+            assert!(!region_enabled(this, cleaner::COMBINE_MEMORY_LISTS));
+            assert!(region_enabled(this, cleaner::WORKING_SET));
+
+            this.os_version = (10, 0, 22631);
+            for (bit, _) in cleaner::REGIONS {
+                assert!(region_enabled(this, bit), "region {bit:#04x}");
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- stability
+
+    #[gpui::test]
+    fn ticking_keeps_the_history_bounded(cx: &mut TestAppContext) {
+        let view = plain(cx, "tick");
+        view.update(cx, |this, cx| {
+            for _ in 0..(crate::graph::SLOTS * 2) {
+                this.tick(cx);
+            }
+            assert!(!this.history.is_empty());
+            assert!(
+                this.history.len() <= crate::graph::SLOTS,
+                "the graph kept {} samples",
+                this.history.len()
+            );
+            assert!(this.dialog.is_none(), "ticking opens nothing on its own");
+        });
     }
 }

@@ -229,3 +229,77 @@ impl Drop for HotkeyHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_hotkey_is_ctrl_f1() {
+        let hotkey = crate::settings::DEFAULT_HOTKEY_CLEAN;
+        assert_eq!(hotkey_virtual_key(hotkey), 0x70, "the key has to be VK_F1");
+        assert_eq!(hotkey_modifiers(hotkey), MOD_CONTROL | MOD_NOREPEAT);
+        assert_eq!(format_hotkey(hotkey), "Ctrl+F1");
+    }
+
+    #[test]
+    fn encoding_and_decoding_agree() {
+        for (shift, ctrl, alt, vk) in [
+            (false, false, false, 0x70),
+            (true, false, false, 0x41),
+            (false, true, false, 0x70),
+            (false, false, true, 0x20),
+            (true, true, true, 0x0D),
+        ] {
+            let hotkey = encode_hotkey(shift, ctrl, alt, vk);
+            assert_eq!(hotkey_virtual_key(hotkey), vk);
+            let mods = hotkey_modifiers(hotkey);
+            assert_eq!(mods & MOD_SHIFT != 0, shift);
+            assert_eq!(mods & MOD_CONTROL != 0, ctrl);
+            assert_eq!(mods & MOD_ALT != 0, alt);
+            assert_ne!(
+                mods & MOD_NOREPEAT,
+                0,
+                "a held key must not repeat the cleaning"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_low_byte_of_the_key_is_kept() {
+        assert_eq!(hotkey_virtual_key(encode_hotkey(false, false, false, 0x1_41)), 0x41);
+        assert_eq!(hotkey_modifiers(0), MOD_NOREPEAT);
+    }
+
+    #[test]
+    fn the_label_reads_like_a_shortcut() {
+        assert_eq!(format_hotkey(0), "");
+        assert_eq!(format_hotkey(encode_hotkey(false, true, false, 0x70)), "Ctrl+F1");
+        assert_eq!(
+            format_hotkey(encode_hotkey(false, true, true, 0x70)),
+            "Ctrl+Alt+F1"
+        );
+        assert_eq!(
+            format_hotkey(encode_hotkey(true, true, true, 0x41)),
+            "Ctrl+Alt+Shift+A"
+        );
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x20)), "Space");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x0D)), "Enter");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x09)), "Tab");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x08)), "Backspace");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x2E)), "Delete");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x24)), "Home");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x35)), "5");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x60)), "Num0");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x6A)), "Num*");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x1B)), "Esc");
+        assert_eq!(format_hotkey(encode_hotkey(false, false, false, 0x2F)), "VK 0x2F");
+    }
+
+    #[test]
+    fn the_function_keys_are_numbered_from_f1() {
+        for (vk, expected) in [(0x70, "F1"), (0x71, "F2"), (0x7B, "F12"), (0x87, "F24")] {
+            assert_eq!(format_hotkey(encode_hotkey(false, false, false, vk)), expected);
+        }
+    }
+}

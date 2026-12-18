@@ -1208,6 +1208,9 @@ fn advanced(view: &AppView, cx: &mut Context<AppView>) -> Div {
             &theme,
             !view.elevated,
             cx.listener(move |this, _event, _window, cx| {
+                if this.dry_run {
+                    return;
+                }
                 let wanted = !value;
                 match tweaks::set(name, wanted) {
                     Ok(()) => {
@@ -1288,6 +1291,9 @@ fn advanced(view: &AppView, cx: &mut Context<AppView>) -> Div {
             true,
             false,
             cx.listener(|this, _event, _window, cx| {
+                if this.dry_run {
+                    return;
+                }
                 if memreduct_core::native::relaunch_as_admin(None) {
                     this.exit(cx);
                 }
@@ -1471,5 +1477,241 @@ mod tests {
         println!("hits from y=20 to 160: {hits}");
         assert!(saw_list, "no click reached the open list: {hits}");
         assert!(saw_below, "the row below was never reached: {hits}");
+    }
+
+    // ------------------------------------------------------ the whole window
+
+    use crate::app::AppView;
+    use gpui::VisualTestContext;
+    use memreduct_core::config::Config;
+    use memreduct_core::i18n;
+    use memreduct_core::settings::Settings;
+
+    /// The real application view in a window, wired to a throwaway
+    /// configuration file. Privileged controls stay disabled, so a blind scan
+    /// cannot change the machine.
+    fn app_window<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        settings: Settings,
+        page: Page,
+    ) -> (gpui::Entity<AppView>, &'a mut VisualTestContext) {
+        let path = std::env::temp_dir().join(format!(
+            "memreduct-pages-{}-{name}.ini",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let config = Config::load_from(path, false);
+
+        cx.add_window_view(move |_window, cx| {
+            let mut view = AppView::new_for_test(config, settings, cx);
+            view.page = page;
+            view.elevated = false;
+            view
+        })
+    }
+
+    /// Everything a click on the page can change.
+    fn snapshot(view: &gpui::Entity<AppView>, cx: &mut VisualTestContext) -> String {
+        view.update(cx, |this, _cx| {
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}",
+                this.page,
+                this.dialog,
+                this.open_select,
+                this.open_color,
+                this.hotkey_capture,
+                this.settings,
+                this.last_clean,
+                this.update_status,
+                this.lang.name,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn every_page_renders_in_both_themes_and_both_languages(cx: &mut TestAppContext) {
+        for (page, _) in PAGES {
+            for dark in [true, false] {
+                for language in [i18n::ENGLISH, i18n::CHINESE] {
+                    for scale in [0.75_f32, 1.0, 1.5, 2.0] {
+                        let mut settings = Settings::default();
+                        settings.use_dark_theme = dark;
+                        settings.language = language.to_string();
+                        settings.ui_scale = scale;
+
+                        let (view, vcx) = app_window(cx, "matrix", settings, page);
+                        vcx.update(|window, cx| { let _ = window.draw(cx); });
+                        view.update(vcx, |this, _cx| {
+                            assert_eq!(this.page, page);
+                            assert!(this.dialog.is_none());
+                            assert_eq!(this.lang.name, language);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn every_dialog_renders_and_closes(cx: &mut TestAppContext) {
+        let (view, vcx) = app_window(cx, "dialogs", Settings::default(), Page::Overview);
+
+        for dialog in [
+            Dialog::ConfirmClean {
+                regions: "- Working set".to_string(),
+            },
+            Dialog::ConfirmReset,
+            Dialog::ConfirmFreeze {
+                region: cleaner::STANDBY_LIST,
+            },
+            Dialog::Message {
+                title: "Title".to_string(),
+                text: "Text".to_string(),
+            },
+            Dialog::Update {
+                title: "Title".to_string(),
+                text: "Text".to_string(),
+                url: "https://example.invalid/".to_string(),
+            },
+            Dialog::About,
+        ] {
+            view.update(vcx, |this, cx| {
+                this.dialog = Some(dialog.clone());
+                cx.notify();
+            });
+            vcx.update(|window, cx| { let _ = window.draw(cx); });
+
+            // A click somewhere in the middle of the overlay must not panic.
+            vcx.simulate_click(point(px(450.0), px(320.0)), Modifiers::none());
+
+            view.update(vcx, |this, cx| {
+                this.dialog = None;
+                this.dont_ask = false;
+                cx.notify();
+            });
+            vcx.update(|window, cx| { let _ = window.draw(cx); });
+            view.update(vcx, |this, _cx| {
+                assert!(this.dialog.is_none());
+                assert!(!this.cleaning, "a dry run starts no cleaning");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_all_over_a_page_never_panics_and_changes_something(cx: &mut TestAppContext) {
+        for (page, _) in PAGES {
+            let (view, vcx) = app_window(cx, "scan", Settings::default(), page);
+            let bounds = vcx.update(|window, _cx| window.bounds());
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+
+            let mut changes = 0usize;
+            let mut clicks = 0usize;
+            // The sidebar is left out: a click there would leave the page.
+            let mut y = 0.0_f32;
+            while y < height {
+                let mut x = 180.0_f32;
+                while x < width {
+                    let before = snapshot(&view, vcx);
+                    vcx.simulate_click(point(px(x), px(y)), Modifiers::none());
+                    let after = snapshot(&view, vcx);
+                    clicks += 1;
+                    if before != after {
+                        changes += 1;
+                    }
+
+                    // Put the page back the way it was, so the next click
+                    // tests the page rather than whatever the last one opened.
+                    view.update(vcx, |this, cx| {
+                        this.dialog = None;
+                        this.dont_ask = false;
+                        this.open_select = None;
+                        this.open_color = None;
+                        this.hotkey_capture = false;
+                        this.page = page;
+                        this.settings = Settings::default();
+                        cx.notify();
+                    });
+                    vcx.update(|window, cx| { let _ = window.draw(cx); });
+
+                    x += 40.0;
+                }
+                y += 20.0;
+            }
+
+            println!("{page:?}: {changes} of {clicks} clicks changed the state");
+            assert!(clicks > 0, "the window is too small to scan");
+            assert!(
+                changes > 0,
+                "no click on {page:?} reached a control - the page is not laid out where the scan looks"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn every_page_survives_the_smallest_and_a_large_window(cx: &mut TestAppContext) {
+        use std::ops::Deref;
+
+        for (width, height) in [(680.0_f32, 480.0_f32), (1280.0, 800.0)] {
+            for (page, _) in PAGES {
+                let path = std::env::temp_dir().join(format!(
+                    "memreduct-pages-{}-size.ini",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_file(&path);
+                let config = Config::load_from(path, false);
+
+                let window = cx.open_window(gpui::size(px(width), px(height)), move |_window, cx| {
+                    let mut view = AppView::new_for_test(config, Settings::default(), cx);
+                    view.page = page;
+                    // Privileges are simulated: the controls that only an
+                    // administrator may use are enabled, and everything they
+                    // would do to the machine is still blocked by dry_run.
+                    view.elevated = true;
+                    view
+                });
+                let view = window.root(cx).expect("the window has a root view");
+                let mut vcx = VisualTestContext::from_window(*window.deref(), cx);
+                vcx.run_until_parked();
+                vcx.update(|window, cx| { let _ = window.draw(cx); });
+
+                let mut changes = 0usize;
+                let mut clicks = 0usize;
+                let mut y = 0.0_f32;
+                while y < height {
+                    let mut x = 180.0_f32;
+                    while x < width {
+                        clicks += 1;
+                        let before = snapshot(&view, &mut vcx);
+                        vcx.simulate_click(point(px(x), px(y)), Modifiers::none());
+                        if before != snapshot(&view, &mut vcx) {
+                            changes += 1;
+                        }
+                        view.update(&mut vcx, |this, cx| {
+                            this.dialog = None;
+                            this.dont_ask = false;
+                            this.open_select = None;
+                            this.open_color = None;
+                            this.hotkey_capture = false;
+                            this.page = page;
+                            this.settings = Settings::default();
+                            cx.notify();
+                        });
+                        vcx.update(|window, cx| { let _ = window.draw(cx); });
+                        x += 60.0;
+                    }
+                    y += 40.0;
+                }
+
+                println!(
+                    "{page:?} at {width}x{height}: {changes} of {clicks} clicks changed the state"
+                );
+                assert!(
+                    changes > 0,
+                    "{page:?} at {width}x{height}: no click reached a control"
+                );
+            }
+        }
     }
 }

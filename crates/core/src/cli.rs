@@ -43,14 +43,22 @@ pub enum Command {
 }
 
 /// Translate the original `-clean` / `-clean:full` switches into subcommands.
+///
+/// `-clean:full` asks for every region, so it becomes `clean --full`; plain
+/// `-clean` keeps the configured mask.
 pub fn normalize_legacy_args(args: Vec<String>) -> Vec<String> {
-    args.into_iter()
-        .map(|a| match a.as_str() {
-            "-clean" => "clean".to_string(),
-            "-clean:full" => "clean".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
+    let mut out = Vec::with_capacity(args.len() + 1);
+    for arg in args {
+        match arg.as_str() {
+            "-clean" => out.push("clean".to_string()),
+            "-clean:full" => {
+                out.push("clean".to_string());
+                out.push("--full".to_string());
+            }
+            other => out.push(other.to_string()),
+        }
+    }
+    out
 }
 
 /// Does the argument list ask for command-line work rather than the GUI?
@@ -204,4 +212,116 @@ fn print_regions(settings: &Settings) {
         );
     }
     println!("default mask: 0x{:02X}", cleaner::MASK_DEFAULT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn the_legacy_switches_become_the_clean_subcommand() {
+        assert_eq!(
+            normalize_legacy_args(args(&["memreduct", "-clean"])),
+            args(&["memreduct", "clean"])
+        );
+        assert_eq!(
+            normalize_legacy_args(args(&["memreduct", "-clean:full"])),
+            args(&["memreduct", "clean", "--full"])
+        );
+        assert_eq!(
+            normalize_legacy_args(args(&["memreduct", "status"])),
+            args(&["memreduct", "status"])
+        );
+    }
+
+    #[test]
+    fn only_the_documented_switches_ask_for_the_command_line() {
+        for switch in ["-clean", "-clean:full", "--help", "-h", "--version", "-V"] {
+            assert!(wants_cli(&args(&["memreduct", switch])), "{switch}");
+        }
+        assert!(!wants_cli(&args(&["memreduct"])));
+        assert!(!wants_cli(&args(&["memreduct", "status"])));
+        // The program name itself is never a switch.
+        assert!(!wants_cli(&args(&["-clean"])));
+    }
+
+    #[test]
+    fn the_legacy_full_switch_asks_for_every_region() {
+        let normalized = normalize_legacy_args(args(&["memreduct", "-clean:full"]));
+        match Cli::try_parse_from(normalized)
+            .expect("the legacy switch parses")
+            .command
+        {
+            Command::Clean { full, mask } => {
+                assert!(full, "-clean:full has to clean every region");
+                assert_eq!(mask, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_legacy_plain_switch_keeps_the_configured_mask() {
+        let normalized = normalize_legacy_args(args(&["memreduct", "-clean"]));
+        match Cli::try_parse_from(normalized)
+            .expect("the legacy switch parses")
+            .command
+        {
+            Command::Clean { full, mask } => {
+                assert!(!full);
+                assert_eq!(mask, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_subcommands_parse() {
+        match Cli::try_parse_from(args(&["memreduct", "clean", "--mask", "3"]))
+            .expect("clean parses")
+            .command
+        {
+            Command::Clean { full, mask } => {
+                assert!(!full);
+                assert_eq!(mask, Some(3));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        for (name, matches) in [
+            ("status", matches!(Command::Status, Command::Status)),
+            ("regions", matches!(Command::Regions, Command::Regions)),
+            ("config-path", matches!(Command::ConfigPath, Command::ConfigPath)),
+            ("tweaks", matches!(Command::Tweaks, Command::Tweaks)),
+        ] {
+            let cli = Cli::try_parse_from(args(&["memreduct", name]))
+                .unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
+            assert!(matches, "{name} parsed as {:?}", cli.command);
+        }
+    }
+
+    #[test]
+    fn a_wrong_command_line_is_rejected() {
+        for bad in [
+            args(&["memreduct"]),
+            args(&["memreduct", "bogus"]),
+            args(&["memreduct", "clean", "--mask", "not a number"]),
+        ] {
+            let error = Cli::try_parse_from(bad.clone()).expect_err("this must not parse");
+            assert!(error.use_stderr(), "{bad:?} should be reported as an error");
+        }
+    }
+
+    #[test]
+    fn help_and_version_are_not_errors() {
+        for switch in ["--help", "-h", "--version", "-V"] {
+            let error = Cli::try_parse_from(args(&["memreduct", switch]))
+                .expect_err("clap answers these itself");
+            assert!(!error.use_stderr(), "{switch} should print and exit cleanly");
+        }
+    }
 }

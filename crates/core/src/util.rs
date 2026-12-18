@@ -45,3 +45,35 @@ pub fn now_unix() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_sizes_read_naturally() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.00 KB");
+        assert_eq!(format_bytes(1536), "1.50 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1.00 GB");
+        assert_eq!(format_bytes(1024u64.pow(4)), "1.00 TB");
+        assert!(format_bytes(1024u64.pow(5)).ends_with(" TB"));
+    }
+
+    #[test]
+    fn wide_strings_round_trip() {
+        let text = "内存 Mem Reduct";
+        let wide = to_wide(text);
+        assert_eq!(wide.last(), Some(&0));
+        assert_eq!(from_wide(&wide), text);
+        assert_eq!(from_wide(&to_wide("")), "");
+        assert_eq!(from_wide(&[0x41, 0x42, 0x00, 0x43]), "AB");
+    }
+
+    #[test]
+    fn the_clock_moves_forward() {
+        assert!(now_unix() > 1_600_000_000);
+    }
+}

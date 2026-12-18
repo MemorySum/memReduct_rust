@@ -1927,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "memreduct"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-channel",
  "embed-manifest",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "memreduct-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "clap",
  "embed-manifest",
@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "memreduct-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "clap",
  "serde_json",

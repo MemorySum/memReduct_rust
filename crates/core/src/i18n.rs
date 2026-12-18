@@ -442,3 +442,59 @@ pub fn region_key(region: u32) -> &'static str {
         _ => "IDS_REGIONS",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_languages_carry_the_same_keys() {
+        let en: Vec<&str> = EN.iter().map(|(key, _)| *key).collect();
+        let zh: Vec<&str> = ZH.iter().map(|(key, _)| *key).collect();
+        for key in &en {
+            assert!(zh.contains(key), "{key} is missing from the Chinese table");
+        }
+        for key in &zh {
+            assert!(en.contains(key), "{key} is missing from the English table");
+        }
+    }
+
+    #[test]
+    fn no_translation_is_empty() {
+        for (key, value) in EN.iter().chain(ZH.iter()) {
+            assert!(!value.trim().is_empty(), "{key} has no text");
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_falls_back_to_itself() {
+        assert_eq!(Lang::english().t("IDS_DOES_NOT_EXIST"), "IDS_DOES_NOT_EXIST");
+    }
+
+    #[test]
+    fn the_placeholder_is_replaced() {
+        for name in [ENGLISH, CHINESE] {
+            let text = Lang::load(name).t_fmt("IDS_UPDATE_AVAILABLE", "0.1.5");
+            assert!(text.contains("0.1.5"), "{name}: {text}");
+            assert!(!text.contains("%s"), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn every_region_has_a_name() {
+        let lang = Lang::english();
+        for (bit, _) in crate::native::cleaner::REGIONS {
+            let key = region_key(bit);
+            assert_ne!(key, "IDS_REGIONS", "region {bit:#04x} has no key");
+            assert_ne!(lang.t(key), key, "region {bit:#04x} has no text");
+        }
+    }
+
+    #[test]
+    fn the_built_in_languages_are_offered() {
+        let names = available();
+        assert!(names.contains(&ENGLISH.to_string()));
+        assert!(names.contains(&CHINESE.to_string()));
+        assert_eq!(Lang::load("no such language").name, ENGLISH);
+    }
+}

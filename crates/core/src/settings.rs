@@ -12,8 +12,14 @@ pub const DEFAULT_DANGER_LEVEL: u32 = 90;
 pub const AUTOREDUCT_COOLDOWN: i64 = 30;
 
 /// Default hotkey: Ctrl+F1, encoded as the original does with
-/// `MAKEWORD(VK_F1, HOTKEYF_CONTROL)`.
-pub const DEFAULT_HOTKEY_CLEAN: u32 = 0x023B;
+/// `MAKEWORD(VK_F1, HOTKEYF_CONTROL)` - the low byte is VK_F1 (0x70) and
+/// the high byte holds HOTKEYF_CONTROL (2).
+pub const DEFAULT_HOTKEY_CLEAN: u32 = 0x0270;
+
+/// What the first releases stored as the default. It asks for Ctrl+';', a key
+/// the capture dialog cannot produce, so a configuration that still carries
+/// it never came from the user and is read as "not set".
+pub const LEGACY_HOTKEY_CLEAN: u32 = 0x023B;
 
 // Tray colours are COLORREF (0x00BBGGRR), as in the original.
 pub const TRAY_COLOR_TEXT: u32 = 0x00FF_FFFF;
@@ -171,7 +177,10 @@ impl Settings {
                 .get_bool("IsAllowStandbyListCleanup", d.allow_standby_list_cleanup),
 
             hotkey_clean_enable: config.get_bool("HotkeyCleanEnable", d.hotkey_clean_enable),
-            hotkey_clean: config.get_u32("HotkeyClean", d.hotkey_clean),
+            hotkey_clean: match config.get_u32("HotkeyClean", d.hotkey_clean) {
+                LEGACY_HOTKEY_CLEAN => d.hotkey_clean,
+                stored => stored,
+            },
 
             tray_use_transparency: config
                 .get_bool("TrayUseTransparency", d.tray_use_transparency),
@@ -289,4 +298,223 @@ pub fn colorref_to_rgb(color: u32) -> (u8, u8, u8) {
 
 pub fn rgb_to_colorref(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::cleaner;
+    use std::path::PathBuf;
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "memreduct-settings-{}-{name}.ini",
+            std::process::id()
+        ))
+    }
+
+    fn write(name: &str, text: &str) -> Config {
+        let path = temp_path(name);
+        std::fs::write(&path, text).expect("the test file is written");
+        Config::load_from(path, false)
+    }
+
+    #[test]
+    fn a_fresh_installation_gets_the_documented_defaults() {
+        let settings = Settings::default();
+        assert_eq!(settings.language, "English");
+        assert!(settings.show_reduct_confirmation);
+        assert!(settings.use_dark_theme);
+        assert!(settings.show_graph);
+        assert!(settings.show_memory_lists);
+        assert!(!settings.autoreduct_enable);
+        assert!(!settings.autoreduct_interval_enable);
+        assert!(!settings.allow_standby_list_cleanup);
+        assert!(!settings.hotkey_clean_enable);
+        assert!(!settings.log_clean_results);
+        assert_eq!(settings.ui_scale, 1.0);
+        assert_eq!(settings.reduct_mask, cleaner::MASK_DEFAULT);
+        assert_eq!(settings.autoreduct_value, DEFAULT_AUTOREDUCT_VALUE);
+        assert_eq!(settings.autoreduct_interval_value, DEFAULT_AUTOREDUCT_INTERVAL);
+        assert_eq!(settings.tray_level_warning, DEFAULT_WARNING_LEVEL);
+        assert_eq!(settings.tray_level_danger, DEFAULT_DANGER_LEVEL);
+        assert_eq!(settings.tray_action_dc, 0);
+        assert_eq!(settings.tray_action_mc, 1);
+        assert_eq!(settings.update_channel, UpdateChannel::Stable);
+        assert_eq!(settings.update_route, UpdateRoute::Auto);
+        assert_eq!(settings.update_proxy, PROXY_PRESETS[0]);
+    }
+
+    #[test]
+    fn the_old_default_hotkey_is_replaced_on_load() {
+        let path = temp_path("legacy-hotkey");
+        std::fs::write(
+            &path,
+            format!("[memreduct]\r\nHotkeyClean={LEGACY_HOTKEY_CLEAN}\r\n"),
+        )
+        .expect("the test file is written");
+        let settings = Settings::load(&Config::load_from(path.clone(), false));
+        assert_eq!(settings.hotkey_clean, DEFAULT_HOTKEY_CLEAN);
+
+        // A combination the user really chose has to survive.
+        std::fs::write(&path, "[memreduct]\r\nHotkeyClean=624\r\n")
+            .expect("the test file is written");
+        let settings = Settings::load(&Config::load_from(path.clone(), false));
+        assert_eq!(settings.hotkey_clean, 624);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_default_hotkey_is_ctrl_f1() {
+        let settings = Settings::default();
+        assert_eq!(
+            settings.hotkey_clean,
+            crate::hotkey::encode_hotkey(false, true, false, 0x70),
+            "the default has to be Ctrl+F1"
+        );
+        assert_eq!(
+            crate::hotkey::format_hotkey(settings.hotkey_clean),
+            "Ctrl+F1"
+        );
+    }
+
+    #[test]
+    fn an_empty_file_reads_as_the_defaults() {
+        let config = write("empty", "[memreduct]\r\n");
+        assert_eq!(Settings::load(&config), Settings::default());
+        let _ = std::fs::remove_file(config.path);
+    }
+
+    #[test]
+    fn every_setting_survives_a_save_and_a_load() {
+        let path = temp_path("round-trip");
+        let mut config = Config::load_from(path.clone(), false);
+
+        let mut settings = Settings::default();
+        settings.language = "简体中文".to_string();
+        settings.always_on_top = true;
+        settings.load_on_startup = true;
+        settings.start_minimized = true;
+        settings.show_reduct_confirmation = false;
+        settings.skip_uac_warning = true;
+        settings.check_updates = true;
+        settings.use_dark_theme = false;
+        settings.show_graph = false;
+        settings.show_memory_lists = false;
+        settings.ui_scale = 1.25;
+        settings.reduct_mask = 0x2A;
+        settings.autoreduct_enable = true;
+        settings.autoreduct_value = 77;
+        settings.autoreduct_interval_enable = true;
+        settings.autoreduct_interval_value = 45;
+        settings.allow_standby_list_cleanup = true;
+        settings.hotkey_clean_enable = true;
+        settings.hotkey_clean = 0x0341;
+        settings.tray_use_transparency = true;
+        settings.tray_show_border = true;
+        settings.tray_round_corners = true;
+        settings.tray_change_bg = false;
+        settings.tray_use_antialiasing = true;
+        settings.tray_color_text = 0x0011_2233;
+        settings.tray_color_bg = 0x0044_5566;
+        settings.tray_color_warning = 0x0077_8899;
+        settings.tray_color_danger = 0x00AA_BBCC;
+        settings.tray_level_warning = 55;
+        settings.tray_level_danger = 88;
+        settings.tray_action_dc = 1;
+        settings.tray_action_mc = 2;
+        settings.tray_font_face = "Consolas".to_string();
+        settings.tray_font_size = 12;
+        settings.tray_font_weight = 700;
+        settings.balloon_clean_results = false;
+        settings.notifications_sound = false;
+        settings.log_clean_results = true;
+        settings.statistic_last_reduct = 1_700_000_000;
+        settings.update_channel = UpdateChannel::Beta;
+        settings.update_route = UpdateRoute::Proxy;
+        settings.update_proxy = PROXY_PRESETS[2].to_string();
+
+        settings.save(&mut config);
+        config.save().expect("the configuration is written");
+
+        let reloaded = Settings::load(&Config::load_from(path.clone(), false));
+        assert_eq!(reloaded, settings);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn values_outside_their_range_are_clamped() {
+        let config = write(
+            "clamped",
+            "[memreduct]\r\nAutoreductValue=500\r\nAutoreductIntervalValue=0\r\n\
+             UiScale=9.5\r\nTrayFontSize=1\r\nTrayFontWeight=5\r\n\
+             TrayActionDc=9\r\nTrayActionMc=-4\r\nTrayLevelWarning=200\r\n\
+             TrayLevelDanger=250\r\nAutoreductIntervalValue=99999\r\n",
+        );
+        let settings = Settings::load(&config);
+        assert_eq!(settings.autoreduct_value, 100);
+        assert_eq!(settings.autoreduct_interval_value, 1440);
+        assert_eq!(settings.ui_scale, 2.0);
+        assert_eq!(settings.tray_font_size, 6);
+        assert_eq!(settings.tray_font_weight, 100);
+        assert_eq!(settings.tray_action_dc, 2);
+        assert_eq!(settings.tray_action_mc, 0);
+        assert_eq!(settings.tray_level_warning, 100);
+        assert_eq!(settings.tray_level_danger, 100);
+        let _ = std::fs::remove_file(config.path);
+    }
+
+    #[test]
+    fn a_broken_scale_falls_back_to_a_usable_value() {
+        let path = temp_path("scale");
+        for (text, expected) in [
+            ("[memreduct]\r\nUiScale=NaN\r\n", 0.75),
+            ("[memreduct]\r\nUiScale=not a number\r\n", 1.0),
+            ("[memreduct]\r\nUiScale=0.1\r\n", 0.75),
+            ("[memreduct]\r\nUiScale=1.75\r\n", 1.75),
+        ] {
+            std::fs::write(&path, text).expect("the test file is written");
+            let settings = Settings::load(&Config::load_from(path.clone(), false));
+            assert_eq!(settings.ui_scale, expected, "for {text:?}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_cleaning_mask_never_leaves_the_known_regions() {
+        let config = write("mask", "[memreduct]\r\nReductMask2=4095\r\n");
+        assert_eq!(Settings::load(&config).reduct_mask, cleaner::MASK_ALL);
+        let _ = std::fs::remove_file(config.path);
+    }
+
+    #[test]
+    fn colours_round_trip_through_colorref() {
+        assert_eq!(rgb_to_colorref(0x11, 0x22, 0x33), 0x0033_2211);
+        assert_eq!(colorref_to_rgb(0x0033_2211), (0x11, 0x22, 0x33));
+        for (r, g, b) in [(0u8, 0, 0), (255, 255, 255), (0x12, 0x34, 0x56), (1, 2, 3)] {
+            assert_eq!(colorref_to_rgb(rgb_to_colorref(r, g, b)), (r, g, b));
+        }
+        for color in [
+            TRAY_COLOR_TEXT,
+            TRAY_COLOR_BG,
+            TRAY_COLOR_WARNING,
+            TRAY_COLOR_DANGER,
+        ] {
+            let (r, g, b) = colorref_to_rgb(color);
+            assert_eq!(rgb_to_colorref(r, g, b), color);
+        }
+    }
+
+    #[test]
+    fn the_update_channel_and_route_round_trip() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Beta] {
+            assert_eq!(UpdateChannel::from_u8(channel.as_u8()), channel);
+        }
+        for route in [UpdateRoute::Auto, UpdateRoute::Direct, UpdateRoute::Proxy] {
+            assert_eq!(UpdateRoute::from_u8(route.as_u8()), route);
+        }
+        assert_eq!(UpdateChannel::from_u8(9), UpdateChannel::Stable);
+        assert_eq!(UpdateRoute::from_u8(9), UpdateRoute::Auto);
+    }
 }
